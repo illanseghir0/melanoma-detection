@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Melanoma detection — live demo</title>
+<style>
+  :root { --fg:#1d2330; --muted:#5b6475; --line:#dde2ea; --benign:#2f7d5b; --malignant:#b3392f; --accent:#2b5fd9; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--fg); background:#f6f7f9; }
+  main { max-width:860px; margin:0 auto; padding:32px 20px 48px; }
+  h1 { font-size:1.7rem; margin:0 0 4px; }
+  .lead { color:var(--muted); margin:0 0 20px; }
+  .warn { background:#fff7e6; border:1px solid #f0d9a8; border-radius:8px; padding:10px 14px; font-size:.9rem; margin-bottom:24px; }
+  h2 { font-size:1.05rem; margin:24px 0 10px; }
+  .samples { display:grid; grid-template-columns:repeat(6,1fr); gap:10px; }
+  .samples button { padding:0; border:2px solid transparent; border-radius:8px; background:none; cursor:pointer; overflow:hidden; }
+  .samples button:focus-visible, .samples button[aria-pressed="true"] { border-color:var(--accent); }
+  .samples img { display:block; width:100%; aspect-ratio:1; object-fit:cover; }
+  .upload { display:inline-block; margin-top:4px; padding:8px 14px; border:1px solid var(--line); border-radius:8px; background:#fff; cursor:pointer; }
+  .upload:focus-within { outline:2px solid var(--accent); }
+  .upload input { position:absolute; opacity:0; width:1px; height:1px; }
+  .result { display:grid; grid-template-columns:224px 1fr; gap:24px; align-items:start; margin-top:24px; background:#fff; border:1px solid var(--line); border-radius:10px; padding:20px; }
+  .result img { width:224px; height:224px; object-fit:cover; border-radius:6px; background:#eceff3; }
+  .verdict { font-size:1.4rem; font-weight:650; margin:0 0 4px; }
+  .truth { color:var(--muted); font-size:.9rem; margin:0 0 16px; }
+  .bar { margin:8px 0; }
+  .bar span { display:flex; justify-content:space-between; font-size:.9rem; }
+  .track { height:10px; border-radius:5px; background:#eceff3; overflow:hidden; }
+  .fill { height:100%; width:0; transition:width .3s; }
+  #status { color:var(--muted); font-size:.9rem; }
+  footer { margin-top:32px; font-size:.85rem; color:var(--muted); }
+  a { color:var(--accent); }
+  @media (max-width:640px) { .samples { grid-template-columns:repeat(3,1fr); } .result { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Melanoma detection</h1>
+  <p class="lead">ResNet18 fine-tuned on 11,879 dermoscopic images — 95.8% accuracy on 2,000 test images.
+    The model runs entirely in your browser (ONNX Runtime Web), no image leaves your device.</p>
+  <p class="warn"><strong>Student project, not a medical device.</strong> Do not use it to assess a real skin lesion: see a dermatologist.</p>
+
+  <p id="status" role="status">Loading the model (45 MB)…</p>
+
+  <h2>Try a test image</h2>
+  <div class="samples" id="samples"></div>
+
+  <h2>…or upload your own</h2>
+  <label class="upload">Choose an image<input type="file" id="file" accept="image/*"></label>
+
+  <section class="result" id="result" hidden aria-live="polite">
+    <img id="preview" alt="Analysed image">
+    <div>
+      <p class="verdict" id="verdict"></p>
+      <p class="truth" id="truth"></p>
+      <div class="bar"><span><b>Benign</b><output id="pb"></output></span><div class="track"><div class="fill" id="fb" style="background:var(--benign)"></div></div></div>
+      <div class="bar"><span><b>Malignant</b><output id="pm"></output></span><div class="track"><div class="fill" id="fm" style="background:var(--malignant)"></div></div></div>
+    </div>
+  </section>
+
+  <footer>Code, training curves and limitations: <a href="https://github.com/illanseghir0/melanoma-detection">github.com/illanseghir0/melanoma-detection</a>.
+    Sample images from the Kaggle <a href="https://www.kaggle.com/datasets/bhaveshmittal/melanoma-cancer-dataset">Melanoma Cancer Dataset</a> (test split).</footer>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"></script>
+<script>
+const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225];  // ImageNet stats, as in training
+const SAMPLES = ["benign_1", "benign_2", "benign_3", "malignant_1", "malignant_2", "malignant_3"];
+const $ = id => document.getElementById(id);
+const sessionReady = ort.InferenceSession.create("model.onnx")
+  .then(s => { $("status").textContent = "Model ready. Pick an image."; return s; })
+  .catch(e => { $("status").textContent = "Could not load the model: " + e.message; throw e; });
+
+// Same preprocessing as torchvision: Resize(224, 224) → ToTensor → Normalize, laid out as NCHW
+function toTensor(img) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 224;
+  const ctx = c.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, 0, 0, 224, 224);
+  const px = ctx.getImageData(0, 0, 224, 224).data, n = 224 * 224, x = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++)
+    for (let k = 0; k < 3; k++) x[k * n + i] = (px[4 * i + k] / 255 - MEAN[k]) / STD[k];
+  return new ort.Tensor("float32", x, [1, 3, 224, 224]);
+}
+
+async function classify(src, truth) {
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const session = await sessionReady;
+  const logits = (await session.run({ image: toTensor(img) })).logits.data;
+  const m = Math.max(...logits), e = Array.from(logits, v => Math.exp(v - m)), s = e[0] + e[1];
+  const [pb, pm] = [e[0] / s, e[1] / s];
+  $("preview").src = src;
+  $("verdict").textContent = pm > pb ? "Malignant" : "Benign";
+  $("verdict").style.color = pm > pb ? "var(--malignant)" : "var(--benign)";
+  $("truth").textContent = truth ? "Ground truth: " + truth : "Your image — no ground truth";
+  $("pb").textContent = (100 * pb).toFixed(1) + " %";
+  $("pm").textContent = (100 * pm).toFixed(1) + " %";
+  $("fb").style.width = 100 * pb + "%";
+  $("fm").style.width = 100 * pm + "%";
+  $("result").hidden = false;
+}
+
+for (const name of SAMPLES) {
+  const truth = name.startsWith("benign") ? "Benign" : "Malignant";
+  const b = document.createElement("button");
+  b.setAttribute("aria-pressed", "false");
+  b.innerHTML = `<img src="samples/${name}.jpg" alt="Test image, ground truth ${truth}">`;
+  b.onclick = () => {
+    document.querySelectorAll(".samples button").forEach(x => x.setAttribute("aria-pressed", x === b));
+    classify(`samples/${name}.jpg`, truth).catch(e => $("status").textContent = "Error: " + e.message);
+  };
+  $("samples").append(b);
+}
+
+$("file").onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  document.querySelectorAll(".samples button").forEach(x => x.setAttribute("aria-pressed", "false"));
+  classify(URL.createObjectURL(f), null).catch(err => $("status").textContent = "Error: " + err.message);
+};
+</script>
+</body>
+</html>

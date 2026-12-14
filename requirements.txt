@@ -1,0 +1,11 @@
+# Tested with Python 3.14 on macOS (Apple Silicon)
+torch==2.11.0
+torchvision==0.26.0
+scikit-learn==1.8.0
+matplotlib==3.10.9
+numpy==2.4.4
+pillow==12.2.0
+# Only for export_onnx.py
+onnx==1.23.2
+onnxscript==0.7.2
+onnxruntime==1.32.0
